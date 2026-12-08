@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+const API_URL = import.meta.env.VITE_API_URL || "https://flash-sale-ticket-engine.onrender.com";
 export default function App() {
   const [userId] = useState(() => "user-" + Math.floor(1000 + Math.random() * 9000));
   const [seats, setSeats] = useState([]);
