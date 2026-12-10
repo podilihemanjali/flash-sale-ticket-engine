@@ -16,17 +16,15 @@ export default function App() {
   const [latestTicket, setLatestTicket] = useState(null);
   const [bookingHistory, setBookingHistory] = useState([]);
 
-  // Payment Gateway Modal state
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState("UPI");
   const [upiId, setUpiId] = useState("student@okicici");
-  const [cardNumber, setCardNumber] = useState("4532 •••• •••• 8891");
+  const [cardNumber, setCardNumber] = useState("4532 **** **** 8891");
   const [cardExpiry, setCardExpiry] = useState("09/29");
   const [cardCvv, setCardCvv] = useState("742");
-  const [selectedBank, setSelectedBank] = useState("State Bank of India (SBI)");
+  const [selectedBank, setSelectedBank] = useState("State Bank of India");
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
 
-  // Concurrency Stress Simulator state
   const [simRunning, setSimRunning] = useState(false);
   const [simResult, setSimResult] = useState(null);
   const [telemetry, setTelemetry] = useState({
@@ -35,13 +33,12 @@ export default function App() {
     avgLatencyMs: 0,
   });
 
-  // AI Chatbot state
   const [chatOpen, setChatOpen] = useState(true);
   const [chatInput, setChatInput] = useState("");
   const [messages, setMessages] = useState([
     {
       sender: "ai",
-      text: "Hello! I am your AI Ticket Concierge 🤖. Ask me for best seat recommendations, pricing tiers, or how our Redis distributed locking works.",
+      text: "Hello! I am your AI Ticket Concierge. Ask me for best seat recommendations, pricing tiers, payment methods, or how Redis distributed locking works.",
     },
   ]);
   const chatEndRef = useRef(null);
@@ -49,13 +46,13 @@ export default function App() {
   const fetchSeats = async () => {
     try {
       const start = performance.now();
-      const res = await axios.get(`${API_URL}/api/seats`);
+      const res = await axios.get(API_URL + "/api/seats");
       const latency = Math.round(performance.now() - start);
       setSeats(res.data);
       setTelemetry((prev) => ({ ...prev, avgLatencyMs: latency }));
     } catch {
       setMsgType("error");
-      setMessage("Unable to connect to backend server. Please wait a moment and refresh.");
+      setMessage("Unable to connect to backend server. Please wait and refresh.");
     }
   };
 
@@ -77,7 +74,7 @@ export default function App() {
           setSelectedSeat(null);
           setPaymentModalOpen(false);
           setMsgType("warning");
-          setMessage("⏱️ 5-minute Redis TTL expired! Seat released automatically.");
+          setMessage("5-minute Redis TTL expired! Seat released automatically.");
           fetchSeats();
           return 0;
         }
@@ -93,7 +90,7 @@ export default function App() {
   const handleLockSeat = async (seat) => {
     setMessage("");
     try {
-      const res = await axios.post(`${API_URL}/api/seats/${seat.id}/lock`, {
+      const res = await axios.post(API_URL + "/api/seats/" + seat.id + "/lock", {
         userId,
       });
       setSelectedSeat(res.data.seat);
@@ -101,9 +98,13 @@ export default function App() {
       setMsgType("warning");
       setTelemetry((prev) => ({ ...prev, locksAcquired: prev.locksAcquired + 1 }));
       setMessage(
-        `🔒 Seat ${seat.seat_number} (${getSeatTier(seat.id)} - ₹${getSeatPrice(
-          seat.id
-        )}) locked via Redis SET NX EX 300!`
+        "Seat " +
+          seat.seat_number +
+          " (" +
+          getSeatTier(seat.id) +
+          " - Rs." +
+          getSeatPrice(seat.id) +
+          ") locked via Redis SET NX EX 300!"
       );
       fetchSeats();
     } catch (err) {
@@ -117,12 +118,10 @@ export default function App() {
   const handleProcessGatewayPayment = async () => {
     if (!selectedSeat) return;
     setIsProcessingPayment(true);
-
-    // Simulate realistic 1.2s bank/UPI authorization handshake
     await new Promise((resolve) => setTimeout(resolve, 1200));
 
     try {
-      const res = await axios.post(`${API_URL}/api/bookings/confirm`, {
+      const res = await axios.post(API_URL + "/api/bookings/confirm", {
         seatId: selectedSeat.id,
         userId,
       });
@@ -141,7 +140,13 @@ export default function App() {
       setBookingHistory((prev) => [ticket, ...prev]);
       setMsgType("success");
       setMessage(
-        `✅ Payment Authorized (${paymentMethod} • ${txnId})! Seat ${selectedSeat.seat_number} booked.`
+        "Payment Authorized (" +
+          paymentMethod +
+          " | " +
+          txnId +
+          ")! Seat " +
+          selectedSeat.seat_number +
+          " booked."
       );
       setPaymentModalOpen(false);
       setSelectedSeat(null);
@@ -160,18 +165,17 @@ export default function App() {
   const handleCancelOrFail = async () => {
     if (!selectedSeat) return;
     setPaymentModalOpen(false);
-    await axios.post(`${API_URL}/api/bookings/release`, {
+    await axios.post(API_URL + "/api/bookings/release", {
       seatId: selectedSeat.id,
       userId,
     });
     setMsgType("info");
-    setMessage(`↩️ Payment declined/cancelled. Seat ${selectedSeat.seat_number} released immediately.`);
+    setMessage("Payment cancelled. Seat " + selectedSeat.seat_number + " released immediately.");
     setSelectedSeat(null);
     setSecondsLeft(0);
     fetchSeats();
   };
 
-  // Simulate 25 Concurrent Users Fighting for the First Available Seat
   const runConcurrencySimulation = async () => {
     const targetSeat = seats.find((s) => s.status === "AVAILABLE");
     if (!targetSeat) {
@@ -186,9 +190,9 @@ export default function App() {
     const startTime = performance.now();
 
     const requests = Array.from({ length: totalBots }, (_, idx) => {
-      const botUser = `bot-user-${100 + idx}`;
+      const botUser = "bot-user-" + (100 + idx);
       return axios
-        .post(`${API_URL}/api/seats/${targetSeat.id}/lock`, { userId: botUser })
+        .post(API_URL + "/api/seats/" + targetSeat.id + "/lock", { userId: botUser })
         .then((res) => ({ status: "WON", user: botUser, data: res.data }))
         .catch((err) => ({
           status: "BLOCKED",
@@ -218,15 +222,20 @@ export default function App() {
 
     setMsgType("success");
     setMessage(
-      `⚡ Flash-Sale Stress Test Complete on ${targetSeat.seat_number}: 1 Winner (${
-        winner?.user || "N/A"
-      }), ${blockedCount} Race Conditions Prevented in ${duration}ms!`
+      "Flash-Sale Stress Test Complete on " +
+        targetSeat.seat_number +
+        ": 1 Winner (" +
+        (winner?.user || "N/A") +
+        "), " +
+        blockedCount +
+        " Race Conditions Prevented in " +
+        duration +
+        "ms!"
     );
     setSimRunning(false);
     fetchSeats();
   };
 
-  // Smart AI Concierge Logic
   const handleSendChat = (customPrompt) => {
     const query = (customPrompt || chatInput).trim();
     if (!query) return;
@@ -243,33 +252,36 @@ export default function App() {
     if (q.includes("best") || q.includes("recommend") || q.includes("vip") || q.includes("seat")) {
       if (vipAvailable.length > 0) {
         recommendedSeat = vipAvailable[Math.floor(vipAvailable.length / 2)];
-        reply = `✨ For the best front-row arena view, I recommend Seat ${recommendedSeat.seat_number} (VIP Tier - ₹499). Currently ${vipAvailable.length} VIP and ${stdAvailable.length} Standard seats are available.`;
+        reply =
+          "For the best front-row arena view, I recommend Seat " +
+          recommendedSeat.seat_number +
+          " (VIP Tier - Rs.499). Currently " +
+          vipAvailable.length +
+          " VIP and " +
+          stdAvailable.length +
+          " Standard seats are available.";
       } else if (stdAvailable.length > 0) {
         recommendedSeat = stdAvailable[0];
-        reply = `🎟️ All VIP seats are currently taken, but Seat ${recommendedSeat.seat_number} (Standard Tier - ₹249) is available!`;
+        reply =
+          "All VIP seats are taken, but Seat " +
+          recommendedSeat.seat_number +
+          " (Standard Tier - Rs.249) is available!";
       } else {
-        reply = "😔 Housefull! All seats are currently locked or booked.";
+        reply = "Housefull! All seats are currently locked or booked.";
       }
     } else if (q.includes("cheap") || q.includes("budget") || q.includes("price") || q.includes("cost")) {
       recommendedSeat = stdAvailable[0] || available[0];
-      reply = `💰 Pricing Tiers: Front Rows (A1–A10) VIP at ₹499, Back Rows (A11–A20) Standard at ₹249. ${
-        recommendedSeat
-          ? `For a budget-friendly choice, you can lock Seat ${recommendedSeat.seat_number}.`
-          : ""
-      }`;
-    } else if (q.includes("redis") || q.includes("lock") || q.includes("work") || q.includes("architecture")) {
       reply =
-        "⚙️ When you click a seat, the backend executes Redis `SET seat_lock:<id> <userId> NX EX 300`. Since Redis is single-threaded and NX is atomic, only the first request acquires the 5-minute lock while concurrent duplicates are rejected.";
+        "Pricing Tiers: Front Rows (A1-A10) VIP at Rs.499, Back Rows (A11-A20) Standard at Rs.249. " +
+        (recommendedSeat ? "You can lock Seat " + recommendedSeat.seat_number + "." : "");
     } else if (q.includes("payment") || q.includes("upi") || q.includes("pay")) {
       reply =
-        "💳 Once you lock a seat, click 'Proceed to Payment Gateway' to pay via UPI, Credit/Debit Card, or NetBanking. If payment fails or times out, the Redis lock automatically rolls back!";
+        "Once you lock a seat, click Proceed to Payment Gateway to pay via UPI, Card, or NetBanking. Failed payments release the lock immediately.";
     } else {
       recommendedSeat = available[0];
-      reply = `🤖 I can help you with seat recommendations, pricing tiers, payment methods, or concurrency architecture. ${
-        recommendedSeat
-          ? `Would you like to lock Seat ${recommendedSeat.seat_number} right now?`
-          : ""
-      }`;
+      reply =
+        "I can help with seat recommendations, pricing tiers, payment methods, or Redis locking. " +
+        (recommendedSeat ? "Want to lock Seat " + recommendedSeat.seat_number + "?" : "");
     }
 
     setMessages((prev) => [
@@ -309,7 +321,7 @@ export default function App() {
   const formatTime = (sec) => {
     const m = String(Math.floor(sec / 60)).padStart(2, "0");
     const s = String(sec % 60).padStart(2, "0");
-    return `${m}:${s}`;
+    return m + ":" + s;
   };
 
   const availableCount = seats.filter((s) => s.status === "AVAILABLE").length;
@@ -333,7 +345,6 @@ export default function App() {
         padding: "24px 16px",
       }}
     >
-      {/* PAYMENT GATEWAY MODAL */}
       {paymentModalOpen && selectedSeat && (
         <div
           style={{
@@ -371,10 +382,10 @@ export default function App() {
             >
               <div>
                 <div style={{ fontSize: 11, color: "#38bdf8", fontWeight: 700 }}>
-                  🔒 SECURE FLASH-PAY GATEWAY
+                  SECURE FLASH-PAY GATEWAY
                 </div>
                 <h3 style={{ margin: "2px 0 0", fontSize: 18 }}>
-                  Pay ₹{getSeatPrice(selectedSeat.id)} for Seat {selectedSeat.seat_number}
+                  Pay Rs.{getSeatPrice(selectedSeat.id)} for Seat {selectedSeat.seat_number}
                 </h3>
               </div>
               <span
@@ -387,11 +398,10 @@ export default function App() {
                   fontWeight: 700,
                 }}
               >
-                ⏱️ {formatTime(secondsLeft)}
+                {formatTime(secondsLeft)}
               </span>
             </div>
 
-            {/* Payment Method Tabs */}
             <div
               style={{
                 display: "grid",
@@ -421,12 +431,11 @@ export default function App() {
                     cursor: "pointer",
                   }}
                 >
-                  {method === "UPI" ? "📱 UPI" : method === "Card" ? "💳 Card" : "🏦 NetBanking"}
+                  {method}
                 </button>
               ))}
             </div>
 
-            {/* Payment Method Form */}
             {paymentMethod === "UPI" && (
               <div style={{ marginBottom: 16 }}>
                 <label style={{ display: "block", fontSize: 12, color: "#94a3b8", marginBottom: 6 }}>
@@ -498,7 +507,7 @@ export default function App() {
             {paymentMethod === "NetBanking" && (
               <div style={{ marginBottom: 16 }}>
                 <label style={{ display: "block", fontSize: 12, color: "#94a3b8", marginBottom: 6 }}>
-                  Select Partner Bank
+                  Select Bank
                 </label>
                 <select
                   value={selectedBank}
@@ -513,7 +522,7 @@ export default function App() {
                     fontSize: 13,
                   }}
                 >
-                  <option>State Bank of India (SBI)</option>
+                  <option>State Bank of India</option>
                   <option>HDFC Bank</option>
                   <option>ICICI Bank</option>
                   <option>Axis Bank</option>
@@ -521,7 +530,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Modal Action Buttons */}
             <div style={{ display: "grid", gap: 10 }}>
               <button
                 onClick={handleProcessGatewayPayment}
@@ -538,8 +546,8 @@ export default function App() {
                 }}
               >
                 {isProcessingPayment
-                  ? "⏳ Verifying with Bank..."
-                  : `✅ Authorize & Pay ₹${getSeatPrice(selectedSeat.id)}`}
+                  ? "Verifying with Bank..."
+                  : "Authorize & Pay Rs." + getSeatPrice(selectedSeat.id)}
               </button>
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
@@ -557,7 +565,7 @@ export default function App() {
                     cursor: "pointer",
                   }}
                 >
-                  ❌ Simulate Payment Fail
+                  Simulate Payment Fail
                 </button>
                 <button
                   onClick={() => setPaymentModalOpen(false)}
@@ -573,7 +581,7 @@ export default function App() {
                     cursor: "pointer",
                   }}
                 >
-                  Close Modal
+                  Close
                 </button>
               </div>
             </div>
@@ -591,7 +599,6 @@ export default function App() {
           alignItems: "start",
         }}
       >
-        {/* LEFT MAIN PANEL: BOOKING ENGINE */}
         <div
           style={{
             gridColumn: "span 2",
@@ -603,7 +610,6 @@ export default function App() {
             boxShadow: "0 20px 50px rgba(0, 0, 0, 0.5)",
           }}
         >
-          {/* Header */}
           <div
             style={{
               display: "flex",
@@ -624,7 +630,7 @@ export default function App() {
                   color: "#38bdf8",
                 }}
               >
-                ⚡ Distributed Redis Locking + PostgreSQL ACID Engine
+                Distributed Redis Locking + PostgreSQL ACID Engine
               </span>
               <h1
                 style={{
@@ -655,7 +661,7 @@ export default function App() {
                   boxShadow: "0 4px 15px rgba(236, 72, 153, 0.4)",
                 }}
               >
-                {simRunning ? "⚡ Firing 25 Bots..." : "⚡ Simulate 25 Concurrent Users"}
+                {simRunning ? "Firing 25 Bots..." : "Simulate 25 Concurrent Users"}
               </button>
 
               <div
@@ -672,7 +678,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Live Stats + Telemetry Bar */}
           <div
             style={{
               display: "grid",
@@ -693,7 +698,7 @@ export default function App() {
               <div style={{ fontSize: 19, fontWeight: 800, color: "#34d399" }}>
                 {availableCount}
               </div>
-              <div style={{ fontSize: 11, color: "#cbd5e1" }}>🟢 Available</div>
+              <div style={{ fontSize: 11, color: "#cbd5e1" }}>Available</div>
             </div>
 
             <div
@@ -708,7 +713,7 @@ export default function App() {
               <div style={{ fontSize: 19, fontWeight: 800, color: "#fbbf24" }}>
                 {lockedCount}
               </div>
-              <div style={{ fontSize: 11, color: "#cbd5e1" }}>🟡 Locked (5m)</div>
+              <div style={{ fontSize: 11, color: "#cbd5e1" }}>Locked (5m)</div>
             </div>
 
             <div
@@ -723,7 +728,7 @@ export default function App() {
               <div style={{ fontSize: 19, fontWeight: 800, color: "#fb7185" }}>
                 {bookedCount}
               </div>
-              <div style={{ fontSize: 11, color: "#cbd5e1" }}>🔴 Booked</div>
+              <div style={{ fontSize: 11, color: "#cbd5e1" }}>Booked</div>
             </div>
 
             <div
@@ -738,11 +743,10 @@ export default function App() {
               <div style={{ fontSize: 19, fontWeight: 800, color: "#38bdf8" }}>
                 {telemetry.raceBlocked}
               </div>
-              <div style={{ fontSize: 11, color: "#cbd5e1" }}>🛡️ Race Blocked</div>
+              <div style={{ fontSize: 11, color: "#cbd5e1" }}>Race Blocked</div>
             </div>
           </div>
 
-          {/* Concurrency Stress Test Result Banner */}
           {simResult && (
             <div
               style={{
@@ -754,20 +758,19 @@ export default function App() {
                 fontSize: 13,
               }}
             >
-              <strong>⚡ Flash-Sale Race Condition Report (Seat {simResult.seatNumber}):</strong>{" "}
-              {simResult.totalBots} concurrent requests fired in{" "}
-              <span style={{ color: "#38bdf8", fontWeight: 700 }}>{simResult.duration}ms</span> →{" "}
+              <strong>Flash-Sale Race Report (Seat {simResult.seatNumber}):</strong>{" "}
+              {simResult.totalBots} requests in{" "}
+              <span style={{ color: "#38bdf8", fontWeight: 700 }}>{simResult.duration}ms</span> -{" "}
               <span style={{ color: "#34d399", fontWeight: 700 }}>
                 1 Winner ({simResult.winner})
               </span>{" "}
               |{" "}
               <span style={{ color: "#fb7185", fontWeight: 700 }}>
-                {simResult.blockedCount} Duplicates Blocked by Redis
+                {simResult.blockedCount} Blocked by Redis
               </span>
             </div>
           )}
 
-          {/* Stage Indicator */}
           <div style={{ textAlign: "center", marginBottom: 18 }}>
             <div
               style={{
@@ -780,11 +783,10 @@ export default function App() {
               }}
             />
             <span style={{ fontSize: 11, letterSpacing: 2.5, color: "#94a3b8" }}>
-              ARENA STAGE • A1–A10 VIP (₹499) | A11–A20 STD (₹249)
+              ARENA STAGE • A1-A10 VIP (Rs.499) | A11-A20 STD (Rs.249)
             </span>
           </div>
 
-          {/* Seat Grid */}
           <div
             style={{
               display: "grid",
@@ -810,16 +812,15 @@ export default function App() {
                   ...getSeatStyle(seat),
                 }}
               >
-                <div style={{ fontSize: 15 }}>🎟️ {seat.seat_number}</div>
+                <div style={{ fontSize: 15 }}>{seat.seat_number}</div>
                 <div style={{ fontSize: 10, opacity: 0.9 }}>
-                  {getSeatTier(seat.id)} • ₹{getSeatPrice(seat.id)}
+                  {getSeatTier(seat.id)} • Rs.{getSeatPrice(seat.id)}
                 </div>
                 <small style={{ fontSize: 10, opacity: 0.85 }}>{seat.status}</small>
               </button>
             ))}
           </div>
 
-          {/* Checkout Card */}
           {selectedSeat && (
             <div
               style={{
@@ -844,7 +845,7 @@ export default function App() {
                 <h3 style={{ margin: 0, fontSize: 17 }}>
                   Locked Seat:{" "}
                   <span style={{ color: "#fbbf24" }}>
-                    {selectedSeat.seat_number} (₹{getSeatPrice(selectedSeat.id)})
+                    {selectedSeat.seat_number} (Rs.{getSeatPrice(selectedSeat.id)})
                   </span>
                 </h3>
                 <span
@@ -858,7 +859,7 @@ export default function App() {
                     fontSize: 13,
                   }}
                 >
-                  ⏱️ Redis TTL: {formatTime(secondsLeft)}
+                  TTL: {formatTime(secondsLeft)}
                 </span>
               </div>
 
@@ -876,7 +877,7 @@ export default function App() {
                     boxShadow: "0 4px 15px rgba(16, 185, 129, 0.4)",
                   }}
                 >
-                  💳 Proceed to Payment Gateway (₹{getSeatPrice(selectedSeat.id)})
+                  Proceed to Payment Gateway (Rs.{getSeatPrice(selectedSeat.id)})
                 </button>
                 <button
                   onClick={handleCancelOrFail}
@@ -890,20 +891,19 @@ export default function App() {
                     cursor: "pointer",
                   }}
                 >
-                  ❌ Release Lock
+                  Release Lock
                 </button>
               </div>
             </div>
           )}
 
-          {/* Status Alert */}
           {message && (
             <div
               style={{
                 padding: "11px 14px",
                 borderRadius: 12,
                 background: alertColors[msgType].bg,
-                border: `1px solid ${alertColors[msgType].border}`,
+                border: "1px solid " + alertColors[msgType].border,
                 color: alertColors[msgType].text,
                 fontWeight: 600,
                 fontSize: 13,
@@ -914,7 +914,6 @@ export default function App() {
             </div>
           )}
 
-          {/* Digital E-Ticket Pass */}
           {latestTicket && (
             <div
               style={{
@@ -933,10 +932,10 @@ export default function App() {
             >
               <div>
                 <div style={{ fontSize: 11, color: "#38bdf8", fontWeight: 700 }}>
-                  🎫 CONFIRMED DIGITAL E-TICKET PASS
+                  CONFIRMED DIGITAL E-TICKET PASS
                 </div>
                 <div style={{ fontSize: 16, fontWeight: 800, marginTop: 2 }}>
-                  Seat {latestTicket.seatNumber} ({latestTicket.tier}) • ₹{latestTicket.price} via{" "}
+                  Seat {latestTicket.seatNumber} ({latestTicket.tier}) • Rs.{latestTicket.price} via{" "}
                   {latestTicket.paymentMethod}
                 </div>
                 <div style={{ fontSize: 12, color: "#cbd5e1" }}>
@@ -961,9 +960,207 @@ export default function App() {
           )}
         </div>
 
-        {/* RIGHT SIDEBAR: AI CONCIERGE CHATBOT & TELEMETRY */}
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          {/* AI Chatbot Card */}
           <div
             style={{
-              background: "rgba(30, 41, 59
+              background: "rgba(30, 41, 59, 0.82)",
+              backdropFilter: "blur(14px)",
+              borderRadius: 20,
+              border: "1px solid rgba(168, 85, 247, 0.35)",
+              padding: 18,
+              boxShadow: "0 15px 40px rgba(0, 0, 0, 0.45)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: 12,
+              }}
+            >
+              <div style={{ fontWeight: 800, fontSize: 15, color: "#e879f9" }}>
+                AI Ticket Concierge
+              </div>
+              <button
+                onClick={() => setChatOpen(!chatOpen)}
+                style={{
+                  background: "rgba(148, 163, 184, 0.15)",
+                  border: "none",
+                  color: "#cbd5e1",
+                  borderRadius: 8,
+                  padding: "4px 10px",
+                  fontSize: 11,
+                  cursor: "pointer",
+                }}
+              >
+                {chatOpen ? "Minimize" : "Expand"}
+              </button>
+            </div>
+
+            {chatOpen && (
+              <>
+                <div
+                  style={{
+                    height: 230,
+                    overflowY: "auto",
+                    background: "rgba(15, 23, 42, 0.7)",
+                    borderRadius: 12,
+                    padding: 10,
+                    marginBottom: 10,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                  }}
+                >
+                  {messages.map((m, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        alignSelf: m.sender === "user" ? "flex-end" : "flex-start",
+                        background:
+                          m.sender === "user"
+                            ? "linear-gradient(135deg, #6366f1, #8b5cf6)"
+                            : "rgba(51, 65, 85, 0.9)",
+                        color: "#f8fafc",
+                        padding: "8px 12px",
+                        borderRadius: 12,
+                        fontSize: 12.5,
+                        maxWidth: "88%",
+                        lineHeight: 1.4,
+                      }}
+                    >
+                      <div>{m.text}</div>
+                      {m.seatAction && m.seatAction.status === "AVAILABLE" && (
+                        <button
+                          onClick={() => handleLockSeat(m.seatAction)}
+                          style={{
+                            marginTop: 6,
+                            background: "#10b981",
+                            border: "none",
+                            color: "#fff",
+                            padding: "5px 10px",
+                            borderRadius: 6,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Auto-Lock {m.seatAction.seat_number} Now
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  <div ref={chatEndRef} />
+                </div>
+
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+                  {["Best VIP seat?", "Budget seats", "Payment options?"].map((chip) => (
+                    <button
+                      key={chip}
+                      onClick={() => handleSendChat(chip)}
+                      style={{
+                        background: "rgba(56, 189, 248, 0.15)",
+                        border: "1px solid rgba(56, 189, 248, 0.35)",
+                        color: "#7dd3fc",
+                        borderRadius: 999,
+                        padding: "4px 9px",
+                        fontSize: 11,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
+
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && handleSendChat()}
+                    placeholder="Ask AI about seats or payments..."
+                    style={{
+                      flex: 1,
+                      background: "rgba(15, 23, 42, 0.9)",
+                      border: "1px solid rgba(148, 163, 184, 0.3)",
+                      borderRadius: 10,
+                      padding: "8px 10px",
+                      color: "#fff",
+                      fontSize: 12,
+                    }}
+                  />
+                  <button
+                    onClick={() => handleSendChat()}
+                    style={{
+                      background: "linear-gradient(135deg, #38bdf8, #6366f1)",
+                      border: "none",
+                      color: "#fff",
+                      borderRadius: 10,
+                      padding: "8px 14px",
+                      fontWeight: 700,
+                      fontSize: 12,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Send
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div
+            style={{
+              background: "rgba(30, 41, 59, 0.78)",
+              borderRadius: 20,
+              border: "1px solid rgba(148, 163, 184, 0.18)",
+              padding: 18,
+            }}
+          >
+            <div style={{ fontWeight: 800, fontSize: 14, color: "#38bdf8", marginBottom: 10 }}>
+              Live System Telemetry
+            </div>
+            <div style={{ fontSize: 12, color: "#cbd5e1", display: "grid", gap: 6 }}>
+              <div>
+                API Sync Latency:{" "}
+                <strong style={{ color: "#34d399" }}>{telemetry.avgLatencyMs} ms</strong>
+              </div>
+              <div>
+                Total Locks Acquired:{" "}
+                <strong style={{ color: "#fbbf24" }}>{telemetry.locksAcquired}</strong>
+              </div>
+              <div>
+                Race Conditions Blocked:{" "}
+                <strong style={{ color: "#fb7185" }}>{telemetry.raceBlocked}</strong>
+              </div>
+            </div>
+
+            {bookingHistory.length > 0 && (
+              <div style={{ marginTop: 14 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: "#94a3b8", marginBottom: 6 }}>
+                  Recent Session Bookings:
+                </div>
+                {bookingHistory.map((b, i) => (
+                  <div
+                    key={i}
+                    style={{
+                      fontSize: 11.5,
+                      background: "rgba(15, 23, 42, 0.7)",
+                      padding: "6px 10px",
+                      borderRadius: 8,
+                      marginBottom: 4,
+                    }}
+                  >
+                    <strong>{b.seatNumber}</strong> ({b.paymentMethod}) -{" "}
+                    <code>{b.transactionId}</code>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
