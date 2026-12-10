@@ -1,12 +1,14 @@
 {
+  "id": "/",
   "name": "Flash-Sale Multi-Service Booking Engine",
   "short_name": "FlashBook 6X",
   "description": "Book Bus, Train, Car, Hotel, Flight, and Event slots with hold timer, coupons, payment modal, and QR E-tickets.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "portrait-primary",
   "background_color": "#020617",
   "theme_color": "#0f172a",
-  "orientation": "portrait-primary",
   "icons": [
     {
       "src": "/icon-192.svg",
