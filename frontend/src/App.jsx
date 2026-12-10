@@ -4,18 +4,28 @@ import axios from "axios";
 const API_URL =
   import.meta.env.VITE_API_URL || "https://flash-sale-ticket-engine.onrender.com";
 
+const COUPONS = {
+  STUDENT50: { type: "flat", value: 50, label: "Rs.50 Student Discount" },
+  FLASH20: { type: "percent", value: 20, label: "20% Flash-Sale Off" },
+};
+
 export default function App() {
   const [userId] = useState(
     () => "user-" + Math.floor(1000 + Math.random() * 9000)
   );
   const [seats, setSeats] = useState([]);
-  const [selectedSeat, setSelectedSeat] = useState(null);
+  const [lockedSeats, setLockedSeats] = useState([]);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [message, setMessage] = useState("");
   const [msgType, setMsgType] = useState("info");
   const [latestTicket, setLatestTicket] = useState(null);
   const [bookingHistory, setBookingHistory] = useState([]);
 
+  // Promo / Coupon state
+  const [couponInput, setCouponInput] = useState("");
+  const [appliedCoupon, setAppliedCoupon] = useState(null);
+
+  // Payment Gateway Modal state
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState("UPI");
   const [upiId, setUpiId] = useState("student@okicici");
@@ -25,6 +35,7 @@ export default function App() {
   const [selectedBank, setSelectedBank] = useState("State Bank of India");
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
 
+  // Concurrency Stress Simulator state
   const [simRunning, setSimRunning] = useState(false);
   const [simResult, setSimResult] = useState(null);
   const [telemetry, setTelemetry] = useState({
@@ -33,12 +44,13 @@ export default function App() {
     avgLatencyMs: 0,
   });
 
+  // AI Chatbot state
   const [chatOpen, setChatOpen] = useState(true);
   const [chatInput, setChatInput] = useState("");
   const [messages, setMessages] = useState([
     {
       sender: "ai",
-      text: "Hello! I am your AI Ticket Concierge. Ask me for best seat recommendations, pricing tiers, payment methods, or how Redis distributed locking works.",
+      text: "Hello! I am your AI Ticket Concierge. Ask for VIP/budget seats, coupons (STUDENT50, FLASH20), or Redis locking.",
     },
   ]);
   const chatEndRef = useRef(null);
@@ -71,10 +83,11 @@ export default function App() {
     const timer = setInterval(() => {
       setSecondsLeft((prev) => {
         if (prev <= 1) {
-          setSelectedSeat(null);
+          setLockedSeats([]);
           setPaymentModalOpen(false);
+          setAppliedCoupon(null);
           setMsgType("warning");
-          setMessage("5-minute Redis TTL expired! Seat released automatically.");
+          setMessage("5-minute Redis TTL expired! Locked seats released automatically.");
           fetchSeats();
           return 0;
         }
@@ -87,93 +100,191 @@ export default function App() {
   const getSeatPrice = (seatId) => (seatId <= 10 ? 499 : 249);
   const getSeatTier = (seatId) => (seatId <= 10 ? "VIP" : "STD");
 
-  const handleLockSeat = async (seat) => {
+  const subtotalAmount = lockedSeats.reduce(
+    (sum, s) => sum + getSeatPrice(s.id),
+    0
+  );
+
+  const discountAmount = appliedCoupon
+    ? appliedCoupon.type === "flat"
+      ? Math.min(subtotalAmount, appliedCoupon.value)
+      : Math.round((subtotalAmount * appliedCoupon.value) / 100)
+    : 0;
+
+  const finalPayableAmount = Math.max(0, subtotalAmount - discountAmount);
+
+  const handleApplyCoupon = () => {
+    const code = couponInput.trim().toUpperCase();
+    if (!code) return;
+    if (COUPONS[code]) {
+      setAppliedCoupon({ code, ...COUPONS[code] });
+      setMsgType("success");
+      setMessage("Coupon " + code + " applied (" + COUPONS[code].label + ")!");
+    } else {
+      setAppliedCoupon(null);
+      setMsgType("error");
+      setMessage("Invalid coupon code. Try STUDENT50 or FLASH20.");
+    }
+  };
+
+  const handleToggleLockSeat = async (seat) => {
     setMessage("");
+    const alreadyLockedByMe = lockedSeats.some((s) => s.id === seat.id);
+
+    if (alreadyLockedByMe) {
+      await axios.post(API_URL + "/api/bookings/release", {
+        seatId: seat.id,
+        userId,
+      });
+      const remaining = lockedSeats.filter((s) => s.id !== seat.id);
+      setLockedSeats(remaining);
+      if (remaining.length === 0) {
+        setSecondsLeft(0);
+        setAppliedCoupon(null);
+      }
+      setMsgType("info");
+      setMessage("Unlocked Seat " + seat.seat_number + ".");
+      fetchSeats();
+      return;
+    }
+
     try {
       const res = await axios.post(API_URL + "/api/seats/" + seat.id + "/lock", {
         userId,
       });
-      setSelectedSeat(res.data.seat);
-      setSecondsLeft(300);
+      const updated = [...lockedSeats, res.data.seat];
+      setLockedSeats(updated);
+      if (secondsLeft === 0) setSecondsLeft(300);
       setMsgType("warning");
-      setTelemetry((prev) => ({ ...prev, locksAcquired: prev.locksAcquired + 1 }));
+      setTelemetry((prev) => ({
+        ...prev,
+        locksAcquired: prev.locksAcquired + 1,
+      }));
       setMessage(
-        "Seat " +
+        "Locked Seat " +
           seat.seat_number +
           " (" +
           getSeatTier(seat.id) +
           " - Rs." +
           getSeatPrice(seat.id) +
-          ") locked via Redis SET NX EX 300!"
+          ") via Redis!"
       );
       fetchSeats();
     } catch (err) {
       setMsgType("error");
       setTelemetry((prev) => ({ ...prev, raceBlocked: prev.raceBlocked + 1 }));
-      setMessage(err.response?.data?.message || "Seat is already locked by another user!");
+      setMessage(
+        err.response?.data?.message || "Seat is already locked by another user!"
+      );
       fetchSeats();
     }
   };
 
   const handleProcessGatewayPayment = async () => {
-    if (!selectedSeat) return;
+    if (lockedSeats.length === 0) return;
     setIsProcessingPayment(true);
     await new Promise((resolve) => setTimeout(resolve, 1200));
 
     try {
-      const res = await axios.post(API_URL + "/api/bookings/confirm", {
-        seatId: selectedSeat.id,
-        userId,
-      });
+      const confirmedIds = [];
+      for (const seat of lockedSeats) {
+        const res = await axios.post(API_URL + "/api/bookings/confirm", {
+          seatId: seat.id,
+          userId,
+        });
+        confirmedIds.push(res.data.bookingId || "BK-" + seat.seat_number);
+      }
+
       const txnId = "TXN-" + Math.floor(100000 + Math.random() * 900000);
+      const seatLabels = lockedSeats.map((s) => s.seat_number).join(", ");
+      const tierLabels = [...new Set(lockedSeats.map((s) => getSeatTier(s.id)))].join(
+        " + "
+      );
+
       const ticket = {
-        bookingId: res.data.bookingId,
+        bookingId: confirmedIds.join(", "),
         transactionId: txnId,
         paymentMethod,
-        seatNumber: selectedSeat.seat_number,
-        tier: getSeatTier(selectedSeat.id),
-        price: getSeatPrice(selectedSeat.id),
+        seatsList: seatLabels,
+        seatCount: lockedSeats.length,
+        tier: tierLabels,
+        subtotal: subtotalAmount,
+        discount: discountAmount,
+        couponCode: appliedCoupon?.code || null,
+        amountPaid: finalPayableAmount,
         userId,
         time: new Date().toLocaleTimeString(),
       };
+
       setLatestTicket(ticket);
       setBookingHistory((prev) => [ticket, ...prev]);
       setMsgType("success");
       setMessage(
-        "Payment Authorized (" +
-          paymentMethod +
-          " | " +
+        "Payment Authorized (Rs." +
+          finalPayableAmount +
+          " • " +
           txnId +
-          ")! Seat " +
-          selectedSeat.seat_number +
-          " booked."
+          ")! Seats " +
+          seatLabels +
+          " confirmed."
       );
       setPaymentModalOpen(false);
-      setSelectedSeat(null);
+      setLockedSeats([]);
+      setAppliedCoupon(null);
+      setCouponInput("");
       setSecondsLeft(0);
       fetchSeats();
     } catch (err) {
       setMsgType("error");
       setPaymentModalOpen(false);
-      setMessage(err.response?.data?.message || "Payment authorization failed.");
+      setMessage(err.response?.data?.message || "Payment confirmation failed.");
       fetchSeats();
     } finally {
       setIsProcessingPayment(false);
     }
   };
 
-  const handleCancelOrFail = async () => {
-    if (!selectedSeat) return;
+  const handleReleaseAllLocks = async () => {
     setPaymentModalOpen(false);
-    await axios.post(API_URL + "/api/bookings/release", {
-      seatId: selectedSeat.id,
-      userId,
-    });
-    setMsgType("info");
-    setMessage("Payment cancelled. Seat " + selectedSeat.seat_number + " released immediately.");
-    setSelectedSeat(null);
+    for (const seat of lockedSeats) {
+      await axios.post(API_URL + "/api/bookings/release", {
+        seatId: seat.id,
+        userId,
+      });
+    }
+    setLockedSeats([]);
+    setAppliedCoupon(null);
     setSecondsLeft(0);
+    setMsgType("info");
+    setMessage("All selected locks released.");
     fetchSeats();
+  };
+
+  const handleDownloadReceipt = (ticket) => {
+    const content = [
+      "==========================================",
+      "      FLASH-SALE E-TICKET RECEIPT",
+      "==========================================",
+      "Booking ID(s) : " + ticket.bookingId,
+      "Transaction ID: " + ticket.transactionId,
+      "User ID       : " + ticket.userId,
+      "Seats         : " + ticket.seatsList + " (" + ticket.seatCount + " tickets)",
+      "Tier(s)       : " + ticket.tier,
+      "Subtotal      : Rs." + ticket.subtotal,
+      "Discount      : Rs." + ticket.discount + (ticket.couponCode ? " (" + ticket.couponCode + ")" : ""),
+      "Amount Paid   : Rs." + ticket.amountPaid,
+      "Payment Mode  : " + ticket.paymentMethod,
+      "Timestamp     : " + ticket.time,
+      "==========================================",
+    ].join("\n");
+
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = ticket.transactionId + "-ticket.txt";
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const runConcurrencySimulation = async () => {
@@ -192,7 +303,9 @@ export default function App() {
     const requests = Array.from({ length: totalBots }, (_, idx) => {
       const botUser = "bot-user-" + (100 + idx);
       return axios
-        .post(API_URL + "/api/seats/" + targetSeat.id + "/lock", { userId: botUser })
+        .post(API_URL + "/api/seats/" + targetSeat.id + "/lock", {
+          userId: botUser,
+        })
         .then((res) => ({ status: "WON", user: botUser, data: res.data }))
         .catch((err) => ({
           status: "BLOCKED",
@@ -222,13 +335,13 @@ export default function App() {
 
     setMsgType("success");
     setMessage(
-      "Flash-Sale Stress Test Complete on " +
+      "Flash-Sale Stress Test on " +
         targetSeat.seat_number +
         ": 1 Winner (" +
         (winner?.user || "N/A") +
         "), " +
         blockedCount +
-        " Race Conditions Prevented in " +
+        " Race Conditions Blocked in " +
         duration +
         "ms!"
     );
@@ -249,39 +362,43 @@ export default function App() {
     let reply = "";
     let recommendedSeat = null;
 
-    if (q.includes("best") || q.includes("recommend") || q.includes("vip") || q.includes("seat")) {
+    if (
+      q.includes("best") ||
+      q.includes("recommend") ||
+      q.includes("vip") ||
+      q.includes("seat")
+    ) {
       if (vipAvailable.length > 0) {
         recommendedSeat = vipAvailable[Math.floor(vipAvailable.length / 2)];
         reply =
-          "For the best front-row arena view, I recommend Seat " +
+          "For best front-row view, I recommend Seat " +
           recommendedSeat.seat_number +
-          " (VIP Tier - Rs.499). Currently " +
-          vipAvailable.length +
-          " VIP and " +
-          stdAvailable.length +
-          " Standard seats are available.";
+          " (VIP - Rs.499). You can also pick multiple seats for a group!";
       } else if (stdAvailable.length > 0) {
         recommendedSeat = stdAvailable[0];
         reply =
-          "All VIP seats are taken, but Seat " +
+          "VIP seats are full, but Seat " +
           recommendedSeat.seat_number +
-          " (Standard Tier - Rs.249) is available!";
+          " (STD - Rs.249) is available!";
       } else {
         reply = "Housefull! All seats are currently locked or booked.";
       }
-    } else if (q.includes("cheap") || q.includes("budget") || q.includes("price") || q.includes("cost")) {
+    } else if (q.includes("coupon") || q.includes("discount") || q.includes("offer")) {
+      reply =
+        "Active coupons: STUDENT50 gives Rs.50 flat discount, and FLASH20 gives 20% off your group cart!";
+    } else if (
+      q.includes("cheap") ||
+      q.includes("budget") ||
+      q.includes("price") ||
+      q.includes("cost")
+    ) {
       recommendedSeat = stdAvailable[0] || available[0];
       reply =
-        "Pricing Tiers: Front Rows (A1-A10) VIP at Rs.499, Back Rows (A11-A20) Standard at Rs.249. " +
-        (recommendedSeat ? "You can lock Seat " + recommendedSeat.seat_number + "." : "");
-    } else if (q.includes("payment") || q.includes("upi") || q.includes("pay")) {
-      reply =
-        "Once you lock a seat, click Proceed to Payment Gateway to pay via UPI, Card, or NetBanking. Failed payments release the lock immediately.";
+        "A1-A10 VIP is Rs.499 and A11-A20 STD is Rs.249. Use STUDENT50 or FLASH20 at checkout!";
     } else {
       recommendedSeat = available[0];
       reply =
-        "I can help with seat recommendations, pricing tiers, payment methods, or Redis locking. " +
-        (recommendedSeat ? "Want to lock Seat " + recommendedSeat.seat_number + "?" : "");
+        "Ask me about VIP/budget seats, group booking, or promo coupons like STUDENT50 and FLASH20.";
     }
 
     setMessages((prev) => [
@@ -329,23 +446,41 @@ export default function App() {
   const bookedCount = seats.filter((s) => s.status === "BOOKED").length;
 
   const alertColors = {
-    success: { bg: "rgba(16, 185, 129, 0.15)", border: "#10b981", text: "#6ee7b7" },
-    warning: { bg: "rgba(245, 158, 11, 0.15)", border: "#f59e0b", text: "#fcd34d" },
-    error: { bg: "rgba(244, 63, 94, 0.15)", border: "#f43f5e", text: "#fda4af" },
-    info: { bg: "rgba(99, 102, 241, 0.15)", border: "#6366f1", text: "#a5b4fc" },
+    success: {
+      bg: "rgba(16, 185, 129, 0.15)",
+      border: "#10b981",
+      text: "#6ee7b7",
+    },
+    warning: {
+      bg: "rgba(245, 158, 11, 0.15)",
+      border: "#f59e0b",
+      text: "#fcd34d",
+    },
+    error: {
+      bg: "rgba(244, 63, 94, 0.15)",
+      border: "#f43f5e",
+      text: "#fda4af",
+    },
+    info: {
+      bg: "rgba(99, 102, 241, 0.15)",
+      border: "#6366f1",
+      text: "#a5b4fc",
+    },
   };
 
   return (
     <div
       style={{
         minHeight: "100vh",
-        background: "radial-gradient(circle at top, #1e1b4b 0%, #0f172a 55%, #020617 100%)",
+        background:
+          "radial-gradient(circle at top, #1e1b4b 0%, #0f172a 55%, #020617 100%)",
         color: "#f8fafc",
         fontFamily: "'Segoe UI', Roboto, sans-serif",
         padding: "24px 16px",
       }}
     >
-      {paymentModalOpen && selectedSeat && (
+      {/* PAYMENT GATEWAY MODAL */}
+      {paymentModalOpen && lockedSeats.length > 0 && (
         <div
           style={{
             position: "fixed",
@@ -362,7 +497,7 @@ export default function App() {
           <div
             style={{
               width: "100%",
-              maxWidth: 440,
+              maxWidth: 450,
               background: "#0f172a",
               border: "1px solid rgba(56, 189, 248, 0.4)",
               borderRadius: 20,
@@ -377,7 +512,7 @@ export default function App() {
                 alignItems: "center",
                 borderBottom: "1px solid rgba(148,163,184,0.2)",
                 paddingBottom: 12,
-                marginBottom: 16,
+                marginBottom: 14,
               }}
             >
               <div>
@@ -385,7 +520,8 @@ export default function App() {
                   SECURE FLASH-PAY GATEWAY
                 </div>
                 <h3 style={{ margin: "2px 0 0", fontSize: 18 }}>
-                  Pay Rs.{getSeatPrice(selectedSeat.id)} for Seat {selectedSeat.seat_number}
+                  Pay Rs.{finalPayableAmount} ({lockedSeats.length} Seat
+                  {lockedSeats.length > 1 ? "s" : ""})
                 </h3>
               </div>
               <span
@@ -402,12 +538,54 @@ export default function App() {
               </span>
             </div>
 
+            {/* Promo Coupon Box */}
+            <div style={{ marginBottom: 14 }}>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  value={couponInput}
+                  onChange={(e) => setCouponInput(e.target.value)}
+                  placeholder="Coupon: STUDENT50 or FLASH20"
+                  style={{
+                    flex: 1,
+                    padding: "8px 10px",
+                    borderRadius: 9,
+                    background: "#1e293b",
+                    border: "1px solid rgba(148,163,184,0.3)",
+                    color: "#fff",
+                    fontSize: 12,
+                  }}
+                />
+                <button
+                  onClick={handleApplyCoupon}
+                  style={{
+                    padding: "8px 12px",
+                    borderRadius: 9,
+                    border: "none",
+                    background: "#6366f1",
+                    color: "#fff",
+                    fontWeight: 700,
+                    fontSize: 12,
+                    cursor: "pointer",
+                  }}
+                >
+                  Apply
+                </button>
+              </div>
+              {appliedCoupon && (
+                <div style={{ fontSize: 11.5, color: "#34d399", marginTop: 5 }}>
+                  Applied {appliedCoupon.code}: -Rs.{discountAmount} (Subtotal Rs.
+                  {subtotalAmount})
+                </div>
+              )}
+            </div>
+
+            {/* Payment Method Tabs */}
             <div
               style={{
                 display: "grid",
                 gridTemplateColumns: "repeat(3, 1fr)",
                 gap: 8,
-                marginBottom: 16,
+                marginBottom: 14,
               }}
             >
               {["UPI", "Card", "NetBanking"].map((method) => (
@@ -415,7 +593,7 @@ export default function App() {
                   key={method}
                   onClick={() => setPaymentMethod(method)}
                   style={{
-                    padding: "9px 6px",
+                    padding: "8px 6px",
                     borderRadius: 10,
                     border:
                       paymentMethod === method
@@ -437,9 +615,16 @@ export default function App() {
             </div>
 
             {paymentMethod === "UPI" && (
-              <div style={{ marginBottom: 16 }}>
-                <label style={{ display: "block", fontSize: 12, color: "#94a3b8", marginBottom: 6 }}>
-                  Enter UPI ID (GPay / PhonePe / Paytm)
+              <div style={{ marginBottom: 14 }}>
+                <label
+                  style={{
+                    display: "block",
+                    fontSize: 12,
+                    color: "#94a3b8",
+                    marginBottom: 6,
+                  }}
+                >
+                  UPI ID (GPay / PhonePe / Paytm)
                 </label>
                 <input
                   value={upiId}
@@ -447,7 +632,7 @@ export default function App() {
                   style={{
                     width: "100%",
                     boxSizing: "border-box",
-                    padding: "10px 12px",
+                    padding: "9px 12px",
                     borderRadius: 10,
                     background: "#1e293b",
                     border: "1px solid rgba(148,163,184,0.3)",
@@ -459,13 +644,13 @@ export default function App() {
             )}
 
             {paymentMethod === "Card" && (
-              <div style={{ display: "grid", gap: 10, marginBottom: 16 }}>
+              <div style={{ display: "grid", gap: 10, marginBottom: 14 }}>
                 <input
                   value={cardNumber}
                   onChange={(e) => setCardNumber(e.target.value)}
                   placeholder="Card Number"
                   style={{
-                    padding: "10px 12px",
+                    padding: "9px 12px",
                     borderRadius: 10,
                     background: "#1e293b",
                     border: "1px solid rgba(148,163,184,0.3)",
@@ -473,13 +658,19 @@ export default function App() {
                     fontSize: 13,
                   }}
                 />
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "1fr 1fr",
+                    gap: 10,
+                  }}
+                >
                   <input
                     value={cardExpiry}
                     onChange={(e) => setCardExpiry(e.target.value)}
                     placeholder="MM/YY"
                     style={{
-                      padding: "10px 12px",
+                      padding: "9px 12px",
                       borderRadius: 10,
                       background: "#1e293b",
                       border: "1px solid rgba(148,163,184,0.3)",
@@ -492,7 +683,7 @@ export default function App() {
                     onChange={(e) => setCardCvv(e.target.value)}
                     placeholder="CVV"
                     style={{
-                      padding: "10px 12px",
+                      padding: "9px 12px",
                       borderRadius: 10,
                       background: "#1e293b",
                       border: "1px solid rgba(148,163,184,0.3)",
@@ -505,8 +696,15 @@ export default function App() {
             )}
 
             {paymentMethod === "NetBanking" && (
-              <div style={{ marginBottom: 16 }}>
-                <label style={{ display: "block", fontSize: 12, color: "#94a3b8", marginBottom: 6 }}>
+              <div style={{ marginBottom: 14 }}>
+                <label
+                  style={{
+                    display: "block",
+                    fontSize: 12,
+                    color: "#94a3b8",
+                    marginBottom: 6,
+                  }}
+                >
                   Select Bank
                 </label>
                 <select
@@ -514,7 +712,7 @@ export default function App() {
                   onChange={(e) => setSelectedBank(e.target.value)}
                   style={{
                     width: "100%",
-                    padding: "10px 12px",
+                    padding: "9px 12px",
                     borderRadius: 10,
                     background: "#1e293b",
                     border: "1px solid rgba(148,163,184,0.3)",
@@ -547,12 +745,18 @@ export default function App() {
               >
                 {isProcessingPayment
                   ? "Verifying with Bank..."
-                  : "Authorize & Pay Rs." + getSeatPrice(selectedSeat.id)}
+                  : "Authorize & Pay Rs." + finalPayableAmount}
               </button>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "1fr 1fr",
+                  gap: 8,
+                }}
+              >
                 <button
-                  onClick={handleCancelOrFail}
+                  onClick={handleReleaseAllLocks}
                   disabled={isProcessingPayment}
                   style={{
                     padding: "9px",
@@ -636,7 +840,8 @@ export default function App() {
                 style={{
                   margin: "4px 0 0",
                   fontSize: 25,
-                  background: "linear-gradient(90deg, #38bdf8, #a855f7, #f472b6)",
+                  background:
+                    "linear-gradient(90deg, #38bdf8, #a855f7, #f472b6)",
                   WebkitBackgroundClip: "text",
                   WebkitTextFillColor: "transparent",
                 }}
@@ -645,7 +850,14 @@ export default function App() {
               </h1>
             </div>
 
-            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <div
+              style={{
+                display: "flex",
+                gap: 8,
+                alignItems: "center",
+                flexWrap: "wrap",
+              }}
+            >
               <button
                 onClick={runConcurrencySimulation}
                 disabled={simRunning}
@@ -661,7 +873,9 @@ export default function App() {
                   boxShadow: "0 4px 15px rgba(236, 72, 153, 0.4)",
                 }}
               >
-                {simRunning ? "Firing 25 Bots..." : "Simulate 25 Concurrent Users"}
+                {simRunning
+                  ? "Firing 25 Bots..."
+                  : "Simulate 25 Concurrent Users"}
               </button>
 
               <div
@@ -758,9 +972,14 @@ export default function App() {
                 fontSize: 13,
               }}
             >
-              <strong>Flash-Sale Race Report (Seat {simResult.seatNumber}):</strong>{" "}
+              <strong>
+                Flash-Sale Race Report (Seat {simResult.seatNumber}):
+              </strong>{" "}
               {simResult.totalBots} requests in{" "}
-              <span style={{ color: "#38bdf8", fontWeight: 700 }}>{simResult.duration}ms</span> -{" "}
+              <span style={{ color: "#38bdf8", fontWeight: 700 }}>
+                {simResult.duration}ms
+              </span>{" "}
+              -{" "}
               <span style={{ color: "#34d399", fontWeight: 700 }}>
                 1 Winner ({simResult.winner})
               </span>{" "}
@@ -778,12 +997,15 @@ export default function App() {
                 width: "75%",
                 margin: "0 auto 6px",
                 borderRadius: 999,
-                background: "linear-gradient(90deg, transparent, #38bdf8, #a855f7, transparent)",
+                background:
+                  "linear-gradient(90deg, transparent, #38bdf8, #a855f7, transparent)",
                 boxShadow: "0 4px 20px rgba(56, 189, 248, 0.6)",
               }}
             />
-            <span style={{ fontSize: 11, letterSpacing: 2.5, color: "#94a3b8" }}>
-              ARENA STAGE • A1-A10 VIP (Rs.499) | A11-A20 STD (Rs.249)
+            <span
+              style={{ fontSize: 11, letterSpacing: 2.5, color: "#94a3b8" }}
+            >
+              ARENA STAGE • A1-A10 VIP (Rs.499) | A11-A20 STD (Rs.249) • MULTI-SEAT ENABLED
             </span>
           </div>
 
@@ -795,33 +1017,40 @@ export default function App() {
               marginBottom: 20,
             }}
           >
-            {seats.map((seat) => (
-              <button
-                key={seat.id}
-                onClick={() => handleLockSeat(seat)}
-                disabled={seat.status === "BOOKED"}
-                style={{
-                  padding: "12px 6px",
-                  borderRadius: 12,
-                  border:
-                    selectedSeat?.id === seat.id
+            {seats.map((seat) => {
+              const isSelectedByMe = lockedSeats.some((s) => s.id === seat.id);
+              return (
+                <button
+                  key={seat.id}
+                  onClick={() => handleToggleLockSeat(seat)}
+                  disabled={seat.status === "BOOKED"}
+                  style={{
+                    padding: "12px 6px",
+                    borderRadius: 12,
+                    border: isSelectedByMe
                       ? "2px solid #ffffff"
                       : "1px solid rgba(255,255,255,0.15)",
-                  color: "#fff",
-                  fontWeight: "bold",
-                  ...getSeatStyle(seat),
-                }}
-              >
-                <div style={{ fontSize: 15 }}>{seat.seat_number}</div>
-                <div style={{ fontSize: 10, opacity: 0.9 }}>
-                  {getSeatTier(seat.id)} • Rs.{getSeatPrice(seat.id)}
-                </div>
-                <small style={{ fontSize: 10, opacity: 0.85 }}>{seat.status}</small>
-              </button>
-            ))}
+                    color: "#fff",
+                    fontWeight: "bold",
+                    ...getSeatStyle(seat),
+                  }}
+                >
+                  <div style={{ fontSize: 15 }}>
+                    {isSelectedByMe ? "[LOCKED] " : ""}
+                    {seat.seat_number}
+                  </div>
+                  <div style={{ fontSize: 10, opacity: 0.9 }}>
+                    {getSeatTier(seat.id)} • Rs.{getSeatPrice(seat.id)}
+                  </div>
+                  <small style={{ fontSize: 10, opacity: 0.85 }}>
+                    {seat.status}
+                  </small>
+                </button>
+              );
+            })}
           </div>
 
-          {selectedSeat && (
+          {lockedSeats.length > 0 && (
             <div
               style={{
                 border: "1px solid rgba(168, 85, 247, 0.5)",
@@ -843,9 +1072,10 @@ export default function App() {
                 }}
               >
                 <h3 style={{ margin: 0, fontSize: 17 }}>
-                  Locked Seat:{" "}
+                  Selected Seats:{" "}
                   <span style={{ color: "#fbbf24" }}>
-                    {selectedSeat.seat_number} (Rs.{getSeatPrice(selectedSeat.id)})
+                    {lockedSeats.map((s) => s.seat_number).join(", ")} (Rs.
+                    {subtotalAmount})
                   </span>
                 </h3>
                 <span
@@ -877,10 +1107,10 @@ export default function App() {
                     boxShadow: "0 4px 15px rgba(16, 185, 129, 0.4)",
                   }}
                 >
-                  Proceed to Payment Gateway (Rs.{getSeatPrice(selectedSeat.id)})
+                  Proceed to Payment Gateway (Rs.{finalPayableAmount})
                 </button>
                 <button
-                  onClick={handleCancelOrFail}
+                  onClick={handleReleaseAllLocks}
                   style={{
                     padding: "11px 18px",
                     background: "linear-gradient(135deg, #f43f5e, #e11d48)",
@@ -891,7 +1121,7 @@ export default function App() {
                     cursor: "pointer",
                   }}
                 >
-                  Release Lock
+                  Release All ({lockedSeats.length})
                 </button>
               </div>
             </div>
@@ -931,30 +1161,56 @@ export default function App() {
               }}
             >
               <div>
-                <div style={{ fontSize: 11, color: "#38bdf8", fontWeight: 700 }}>
+                <div
+                  style={{ fontSize: 11, color: "#38bdf8", fontWeight: 700 }}
+                >
                   CONFIRMED DIGITAL E-TICKET PASS
                 </div>
                 <div style={{ fontSize: 16, fontWeight: 800, marginTop: 2 }}>
-                  Seat {latestTicket.seatNumber} ({latestTicket.tier}) • Rs.{latestTicket.price} via{" "}
-                  {latestTicket.paymentMethod}
+                  Seats {latestTicket.seatsList} ({latestTicket.tier}) • Paid Rs.
+                  {latestTicket.amountPaid} via {latestTicket.paymentMethod}
                 </div>
                 <div style={{ fontSize: 12, color: "#cbd5e1" }}>
-                  Booking ID: <code>{latestTicket.bookingId}</code> | Txn:{" "}
-                  <code>{latestTicket.transactionId}</code> | {latestTicket.time}
+                  Txn: <code>{latestTicket.transactionId}</code> |{" "}
+                  {latestTicket.couponCode
+                    ? "Coupon: " + latestTicket.couponCode + " (-Rs." + latestTicket.discount + ") | "
+                    : ""}
+                  {latestTicket.time}
                 </div>
               </div>
-              <div
-                style={{
-                  background: "#fff",
-                  color: "#0f172a",
-                  padding: "8px 12px",
-                  borderRadius: 8,
-                  fontFamily: "monospace",
-                  fontWeight: 800,
-                  fontSize: 12,
-                }}
-              >
-                ||||| {latestTicket.seatNumber} |||||
+
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <button
+                  onClick={() => handleDownloadReceipt(latestTicket)}
+                  style={{
+                    background: "#38bdf8",
+                    color: "#0f172a",
+                    border: "none",
+                    padding: "8px 12px",
+                    borderRadius: 8,
+                    fontWeight: 800,
+                    fontSize: 12,
+                    cursor: "pointer",
+                  }}
+                >
+                  Download Receipt
+                </button>
+                <button
+                  onClick={() => window.print()}
+                  style={{
+                    background: "#fff",
+                    color: "#0f172a",
+                    border: "none",
+                    padding: "8px 12px",
+                    borderRadius: 8,
+                    fontFamily: "monospace",
+                    fontWeight: 800,
+                    fontSize: 12,
+                    cursor: "pointer",
+                  }}
+                >
+                  Print Pass
+                </button>
               </div>
             </div>
           )}
@@ -979,7 +1235,9 @@ export default function App() {
                 marginBottom: 12,
               }}
             >
-              <div style={{ fontWeight: 800, fontSize: 15, color: "#e879f9" }}>
+              <div
+                style={{ fontWeight: 800, fontSize: 15, color: "#e879f9" }}
+              >
                 AI Ticket Concierge
               </div>
               <button
@@ -1017,7 +1275,8 @@ export default function App() {
                     <div
                       key={idx}
                       style={{
-                        alignSelf: m.sender === "user" ? "flex-end" : "flex-start",
+                        alignSelf:
+                          m.sender === "user" ? "flex-end" : "flex-start",
                         background:
                           m.sender === "user"
                             ? "linear-gradient(135deg, #6366f1, #8b5cf6)"
@@ -1033,7 +1292,7 @@ export default function App() {
                       <div>{m.text}</div>
                       {m.seatAction && m.seatAction.status === "AVAILABLE" && (
                         <button
-                          onClick={() => handleLockSeat(m.seatAction)}
+                          onClick={() => handleToggleLockSeat(m.seatAction)}
                           style={{
                             marginTop: 6,
                             background: "#10b981",
@@ -1046,7 +1305,7 @@ export default function App() {
                             cursor: "pointer",
                           }}
                         >
-                          Auto-Lock {m.seatAction.seat_number} Now
+                          Lock {m.seatAction.seat_number}
                         </button>
                       )}
                     </div>
@@ -1054,24 +1313,33 @@ export default function App() {
                   <div ref={chatEndRef} />
                 </div>
 
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
-                  {["Best VIP seat?", "Budget seats", "Payment options?"].map((chip) => (
-                    <button
-                      key={chip}
-                      onClick={() => handleSendChat(chip)}
-                      style={{
-                        background: "rgba(56, 189, 248, 0.15)",
-                        border: "1px solid rgba(56, 189, 248, 0.35)",
-                        color: "#7dd3fc",
-                        borderRadius: 999,
-                        padding: "4px 9px",
-                        fontSize: 11,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {chip}
-                    </button>
-                  ))}
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 6,
+                    flexWrap: "wrap",
+                    marginBottom: 8,
+                  }}
+                >
+                  {["Best VIP seat?", "Coupon codes?", "Budget seats"].map(
+                    (chip) => (
+                      <button
+                        key={chip}
+                        onClick={() => handleSendChat(chip)}
+                        style={{
+                          background: "rgba(56, 189, 248, 0.15)",
+                          border: "1px solid rgba(56, 189, 248, 0.35)",
+                          color: "#7dd3fc",
+                          borderRadius: 999,
+                          padding: "4px 9px",
+                          fontSize: 11,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {chip}
+                      </button>
+                    )
+                  )}
                 </div>
 
                 <div style={{ display: "flex", gap: 6 }}>
@@ -1079,7 +1347,7 @@ export default function App() {
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && handleSendChat()}
-                    placeholder="Ask AI about seats or payments..."
+                    placeholder="Ask AI about seats or coupons..."
                     style={{
                       flex: 1,
                       background: "rgba(15, 23, 42, 0.9)",
@@ -1118,27 +1386,54 @@ export default function App() {
               padding: 18,
             }}
           >
-            <div style={{ fontWeight: 800, fontSize: 14, color: "#38bdf8", marginBottom: 10 }}>
+            <div
+              style={{
+                fontWeight: 800,
+                fontSize: 14,
+                color: "#38bdf8",
+                marginBottom: 10,
+              }}
+            >
               Live System Telemetry
             </div>
-            <div style={{ fontSize: 12, color: "#cbd5e1", display: "grid", gap: 6 }}>
+            <div
+              style={{
+                fontSize: 12,
+                color: "#cbd5e1",
+                display: "grid",
+                gap: 6,
+              }}
+            >
               <div>
                 API Sync Latency:{" "}
-                <strong style={{ color: "#34d399" }}>{telemetry.avgLatencyMs} ms</strong>
+                <strong style={{ color: "#34d399" }}>
+                  {telemetry.avgLatencyMs} ms
+                </strong>
               </div>
               <div>
                 Total Locks Acquired:{" "}
-                <strong style={{ color: "#fbbf24" }}>{telemetry.locksAcquired}</strong>
+                <strong style={{ color: "#fbbf24" }}>
+                  {telemetry.locksAcquired}
+                </strong>
               </div>
               <div>
                 Race Conditions Blocked:{" "}
-                <strong style={{ color: "#fb7185" }}>{telemetry.raceBlocked}</strong>
+                <strong style={{ color: "#fb7185" }}>
+                  {telemetry.raceBlocked}
+                </strong>
               </div>
             </div>
 
             {bookingHistory.length > 0 && (
               <div style={{ marginTop: 14 }}>
-                <div style={{ fontSize: 12, fontWeight: 700, color: "#94a3b8", marginBottom: 6 }}>
+                <div
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: "#94a3b8",
+                    marginBottom: 6,
+                  }}
+                >
                   Recent Session Bookings:
                 </div>
                 {bookingHistory.map((b, i) => (
@@ -1152,7 +1447,7 @@ export default function App() {
                       marginBottom: 4,
                     }}
                   >
-                    <strong>{b.seatNumber}</strong> ({b.paymentMethod}) -{" "}
+                    <strong>{b.seatsList}</strong> (Rs.{b.amountPaid}) -{" "}
                     <code>{b.transactionId}</code>
                   </div>
                 ))}
